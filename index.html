@@ -169,7 +169,7 @@ textarea::placeholder{color:#b0b0b5}
 /* ================= 配置 ================= */
 var BACKEND_URL = "https://script.google.com/macros/s/AKfycbwi7tpUkqmXPr69hPDbTAGSqAkFZmhTOcd9vAIG2hgqrthDlv0AycnwogslIHBmR2VdOw/exec";
 if(location.hostname.indexOf("pages.dev") !== -1) BACKEND_URL = "/api";
-var APP_VERSION = "v1.3";
+var APP_VERSION = "v1.4";
 var APP_PASSWORD = "0627";
 var REPO = "1047599596s/shenghuo-weihu";
 
@@ -311,24 +311,58 @@ function advanceText(it){
   var a = parseAdvance(it.advanceDays);
   return a.length ? "提前 "+a.join("/")+" 天提醒" : "到期当天提醒";
 }
-/* 状态: attention(逾期/待首次/到期30天内) pending(未到期) record(仅记录) done(今天完成) */
+/* 历史：每次完成/记录都是一条，永不覆盖。旧数据只有 lastDone 时迁移成一条历史。 */
+function doneHistory(it){
+  return (it.history||[]).filter(function(hx){return hx.type==="done" && hx.date;})
+    .slice().sort(function(a,b){return a.date<b.date?-1:(a.date>b.date?1:0);});
+}
+function normalizeItem(it){
+  if(!it) return it;
+  if(!Array.isArray(it.history)) it.history = [];
+  if(it.lastDone && !it.history.some(function(hx){return hx.type==="done" && hx.date===it.lastDone;})){
+    it.history.push({ id:"hx-mig-"+it.id+"-"+it.lastDone, date:it.lastDone,
+      by:it.createdBy||"", note:"", photo:"", type:"done" });
+  }
+  it.history.sort(function(a,b){return (a.date||"")<(b.date||"")?-1:1;});
+  var dones = doneHistory(it);
+  if(dones.length && (!it.lastDone || dones[dones.length-1].date>it.lastDone))
+    it.lastDone = dones[dones.length-1].date;
+  return it;
+}
+function normalizeDoc(d){
+  if(d && Array.isArray(d.items)) d.items.forEach(normalizeItem);
+  return d;
+}
+function cycleCompleted(it){
+  /* 最近一次动作是完成（或旧数据只有 lastDone）：本轮已做完，等下次到期 */
+  if(!it.lastDone) return false;
+  var hist = (it.history||[]).slice().sort(function(a,b){return (a.date||"")<(b.date||"")?-1:1;});
+  if(!hist.length) return true;
+  return hist[hist.length-1].type==="done";
+}
+/* 状态: attention(逾期/3天内到期/待首次) pending(未到期未完成) record(仅记录)
+   done(本轮已完成、下次还远——不进待完成，到期前3天才回需关注) */
 function itemStatus(it){
   if(it.mode==="record") return "record";
   if(it.mode==="expiry"){
     if(!it.expiryDate) return "attention";
     return dayDiff(it.expiryDate, todayStr())<=30 ? "attention" : "pending";
   }
-  if(it.lastDone===todayStr() && it.nextDue && it.nextDue>todayStr()) return "done";
   if(!it.nextDue) return "attention";
-  if(it.nextDue<=todayStr()) return "attention";
-  return "pending";
+  var diff = dayDiff(it.nextDue, todayStr());
+  if(diff<=3) return "attention";
+  return cycleCompleted(it) ? "done" : "pending";
 }
 function statusMeta(it){
   var t = todayStr();
   if(it.mode==="record"){
-    if(!it.lastDone) return '<b>还没记录过</b>';
-    var d = dayDiff(t, it.lastDone);
-    return '上次：'+fmtDate(it.lastDone)+(d===0?'（今天）':' · '+d+' 天前');
+    var recs = doneHistory(it);
+    var last = recs.length ? recs[recs.length-1].date : it.lastDone;
+    if(!last) return '<b>还没记录过</b> · 点圆圈记第一次';
+    var d = dayDiff(t, last);
+    var n = Math.max(recs.length, 1);
+    if(d<=0) return '<b>今天刚记录</b> · 已进行 0 天 · 共 '+n+' 次';
+    return '<b>已进行 '+d+' 天</b> · 上次记录 '+fmtDate(last)+'（'+d+' 天前）· 共 '+n+' 次';
   }
   if(it.mode==="expiry"){
     if(it.archived) return '已办好'+(it.lastDone?' · '+fmtDate(it.lastDone):'');
@@ -343,7 +377,8 @@ function statusMeta(it){
   if(!it.nextDue) return '<b>待首次记录</b> · '+intervalText(it);
   var diff = dayDiff(it.nextDue, t);
   var rem = it.remindOn ? ' · 提醒 '+esc(it.remindTime||"20:00") : '';
-  if(it.lastDone===t && diff>0) return '今天已完成 · 下次 '+fmtDate(it.nextDue);
+  if(diff>3 && cycleCompleted(it))
+    return (it.lastDone===t ? '今天已完成' : '已完成')+' · 下次 '+fmtDate(it.nextDue)+' · 还剩 '+diff+' 天';
   if(diff<0) return '<b class="over">已逾期 '+(-diff)+' 天</b> · '+intervalText(it)+rem;
   if(diff===0) return '<b class="over">今天到期</b> · '+intervalText(it)+rem;
   if(diff===1) return '<b class="soon">明天到期</b> · '+intervalText(it)+rem;
@@ -374,7 +409,7 @@ function doSave(){
   api("save", { doc:doc, baseVersion:docVersion }).then(function(res){
     saving = false;
     if(res && res.ok){
-      doc = res.doc; docVersion = res.version; cacheDoc(); deletedItemIds = {};
+      doc = normalizeDoc(res.doc); docVersion = res.version; cacheDoc(); deletedItemIds = {};
       localDirty = false; offline = false;
       $("offlineBanner").classList.add("hidden"); clearPending();
       setSaveState("已保存"); renderAll();
@@ -398,7 +433,7 @@ function doSave(){
 function applyIncoming(newDoc, newVersion){
   /* 删除墓碑：同步回来的旧数据不能让已删事项复活 */
   newDoc.items = (newDoc.items||[]).filter(function(it){ return !deletedItemIds[it.id]; });
-  doc = newDoc; docVersion = newVersion; cacheDoc();
+  doc = normalizeDoc(newDoc); docVersion = newVersion; cacheDoc();
 }
 function fetchFallbackData(){
   /* 后台连不上时读同站最新数据文件（Pages 随数据提交自动更新），镜像兜底 */
@@ -793,7 +828,7 @@ function renderEdit(){
     + (e.mode==="expiry"?'✓ ':'')+'到期日</button>'
     + '<button id="edModeRecord" class="'+(e.mode==="record"?'on':'')+'">'
     + (e.mode==="record"?'✓ ':'')+'仅记录</button></div>'
-    + '<div class="hint">'+(e.mode==="cycle"?'完成后从完成日重新计算下次':(e.mode==="expiry"?'证件到期这类，显示还有多少天，可自定义提前几天提醒':'记住上次是哪天'))+'</div>'
+    + '<div class="hint">'+(e.mode==="cycle"?'完成后从完成日重新计算下次':(e.mode==="expiry"?'证件到期这类，显示还有多少天，可自定义提前几天提醒':'每次记一次都单独存一条，之前的记录不会被覆盖'))+'</div>'
     + '<div class="group">';
   if(e.mode==="cycle"){
     h += '<div class="row"><span>多久一次</span><span class="v">每 '
@@ -934,6 +969,7 @@ function saveEdit(){
   } else {
     e.nextDue = "";
   }
+  normalizeItem(e);   /* 编辑里改了上次日期 = 新增一条记录，不覆盖旧的 */
   if(e.id){
     var it = itemById(e.id);
     if(it) Object.assign(it, e);
@@ -981,7 +1017,8 @@ function openDetail(itemId){
     + (it.important?'<span class="badge-imp"><span class="star">★</span>重要</span>':'')
     + '</h2><div class="meta">'+statusMeta(it)
     + (g?' · '+esc(g.name):'')+(it.note?' · '+esc(it.note):'')+'</div></div></div>'
-    + '<div class="actions"><button class="btn black" id="dtComplete">✓ 完成一次</button>'
+    + '<div class="actions"><button class="btn black" id="dtComplete">'
+    + (it.mode==="record" ? '＋ 记一次（新的）' : '✓ 完成一次') + '</button>'
     + '<button class="btn" id="dtEdit">编辑</button></div>'
     + '<div class="label" style="margin-top:20px">历史记录（'+hist.length+'）</div>'
     + '<div class="group">';
@@ -1025,15 +1062,17 @@ function renderComplete(){
   var it = itemById(completing.itemId); if(!it){ closeSheet(); return; }
   var next = it.mode==="cycle"
     ? addInterval(completing.date, it.intervalNum, it.intervalUnit) : "";
+  var recN = doneHistory(it).length;
   var h = '<div class="grab"></div>'
-    + '<h2>完成「'+esc(it.name)+'」'
+    + '<h2>'+(it.mode==="record"?'记一次「':'完成「')+esc(it.name)+'」'
     + (it.important?'<span class="badge-imp"><span class="star">★</span>重要</span>':'')+'</h2>'
     + '<div class="sub2">'+(completing.date===todayStr()?'今天':fmtDate(completing.date))
     + ' · '+fmtDate(completing.date)
     + (next?'　下次：'+fmtFull(next):'')
-    + (it.mode==="expiry"?'　到期日：'+fmtFull(it.expiryDate)+'，办好后自动归档':'')+'</div>'
+    + (it.mode==="expiry"?'　到期日：'+fmtFull(it.expiryDate)+'，办好后自动归档':'')
+    + (it.mode==="record"?'　这是第 '+(recN+1)+' 次，之前的 '+recN+' 条记录都保留':'')+'</div>'
     + '<div class="group">'
-    + '<div class="row"><span>完成日期</span><span class="v"><input type="date" id="cpDate" value="'+completing.date+'"></span></div>'
+    + '<div class="row"><span>'+(it.mode==="record"?'记录日期':'完成日期')+'</span><span class="v"><input type="date" id="cpDate" value="'+completing.date+'"></span></div>'
     + '<div class="row"><span>记录人</span><span class="v"><b>'+esc(nickname)+'</b></span></div>'
     + '</div>'
     + '<textarea id="cpNote" rows="2" placeholder="备注（选填）比如换了新滤网" maxlength="80">'+esc(completing.note)+'</textarea>'
@@ -1045,7 +1084,7 @@ function renderComplete(){
     + (completing.photoData?'已选照片，点这里换一张':'添加照片')+'</div>'
     + '<div class="opt">选填，不加也能完成</div></div><span class="chev" style="font-size:20px">›</span></button>'
     + '<div class="actions"><button class="btn" id="cpCancel">取消</button>'
-    + '<button class="btn black" id="cpDone">✓ 完成</button></div>';
+    + '<button class="btn black" id="cpDone">'+(it.mode==="record"?'✓ 记一次':'✓ 完成')+'</button></div>';
   if(it.mode==="cycle"){
     h += '<div class="minor"><button id="cpPostpone">推迟一天</button>'
       + '<button id="cpSkip">跳过本次</button></div>';
@@ -1095,7 +1134,7 @@ function finishComplete(type){
       it.remindedOn = "";
     }
     closeSheet(); renderAll(); scheduleSave();
-    toast(type==="done" ? (it.mode==="expiry" ? "办好了，已归档" : "记好了") : (type==="postpone" ? "已推迟一天" : "已跳过本次"));
+    toast(type==="done" ? (it.mode==="expiry" ? "办好了，已归档" : (it.mode==="record" ? "记好了，之前的记录都在" : "记好了")) : (type==="postpone" ? "已推迟一天" : "已跳过本次"));
   }
   if(type==="done" && completing.photoData){
     toast("照片上传中…");
@@ -1299,6 +1338,7 @@ function startApp(){
   } else {
     doc = seedDoc(); docVersion = 0;
   }
+  normalizeDoc(doc);
   if(!doc.groups) doc.groups = [];
   if(!doc.members) doc.members = [];
   renderAll();                 /* 缓存/种子先秒开，后台慢慢同步 */
