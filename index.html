@@ -169,7 +169,7 @@ textarea::placeholder{color:#b0b0b5}
 /* ================= 配置 ================= */
 var BACKEND_URL = "https://script.google.com/macros/s/AKfycbwi7tpUkqmXPr69hPDbTAGSqAkFZmhTOcd9vAIG2hgqrthDlv0AycnwogslIHBmR2VdOw/exec";
 if(location.hostname.indexOf("pages.dev") !== -1) BACKEND_URL = "/api";
-var APP_VERSION = "v1.4";
+var APP_VERSION = "v1.5";
 var APP_PASSWORD = "0627";
 var REPO = "1047599596s/shenghuo-weihu";
 
@@ -340,9 +340,10 @@ function cycleCompleted(it){
   if(!hist.length) return true;
   return hist[hist.length-1].type==="done";
 }
-/* 状态: attention(逾期/3天内到期/待首次) pending(未到期未完成) record(仅记录)
-   done(本轮已完成、下次还远——不进待完成，到期前3天才回需关注) */
+/* 状态: attention(逾期/3天内到期/待首次) pending(待完成，含刚完成开始下次倒计时)
+   record(仅记录) done(仅真正结束：归档/到期日已办好) */
 function itemStatus(it){
+  if(it.archived) return "done";
   if(it.mode==="record") return "record";
   if(it.mode==="expiry"){
     if(!it.expiryDate) return "attention";
@@ -351,10 +352,11 @@ function itemStatus(it){
   if(!it.nextDue) return "attention";
   var diff = dayDiff(it.nextDue, todayStr());
   if(diff<=3) return "attention";
-  return cycleCompleted(it) ? "done" : "pending";
+  return "pending";
 }
 function statusMeta(it){
   var t = todayStr();
+  if(it.archived && it.mode!=="expiry") return '已完成'+(it.lastDone?' · '+fmtDate(it.lastDone):'');
   if(it.mode==="record"){
     var recs = doneHistory(it);
     var last = recs.length ? recs[recs.length-1].date : it.lastDone;
@@ -378,7 +380,7 @@ function statusMeta(it){
   var diff = dayDiff(it.nextDue, t);
   var rem = it.remindOn ? ' · 提醒 '+esc(it.remindTime||"20:00") : '';
   if(diff>3 && cycleCompleted(it))
-    return (it.lastDone===t ? '今天已完成' : '已完成')+' · 下次 '+fmtDate(it.nextDue)+' · 还剩 '+diff+' 天';
+    return '下次 '+fmtDate(it.nextDue)+' · <b>还剩 '+diff+' 天</b>'+rem;
   if(diff<0) return '<b class="over">已逾期 '+(-diff)+' 天</b> · '+intervalText(it)+rem;
   if(diff===0) return '<b class="over">今天到期</b> · '+intervalText(it)+rem;
   if(diff===1) return '<b class="soon">明天到期</b> · '+intervalText(it)+rem;
@@ -511,7 +513,7 @@ function cardHTML(it){
 function visibleItems(){
   var q = searchText.trim().toLowerCase();
   return doc.items.filter(function(it){
-    if(it.archived) return false;
+    if(it.archived && filter!=="all" && filter!=="done") return false;
     if(!q) return true;
     var g = groupById(it.groupId);
     return it.name.toLowerCase().indexOf(q)!==-1
