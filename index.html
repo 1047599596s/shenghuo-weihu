@@ -169,7 +169,7 @@ textarea::placeholder{color:#b0b0b5}
 /* ================= 配置 ================= */
 var BACKEND_URL = "https://script.google.com/macros/s/AKfycbwi7tpUkqmXPr69hPDbTAGSqAkFZmhTOcd9vAIG2hgqrthDlv0AycnwogslIHBmR2VdOw/exec";
 if(location.hostname.indexOf("pages.dev") !== -1) BACKEND_URL = "/api";
-var APP_VERSION = "v1.1";
+var APP_VERSION = "v1.2";
 var APP_PASSWORD = "0627";
 var REPO = "1047599596s/shenghuo-weihu";
 
@@ -296,9 +296,28 @@ function intervalText(it){
   if(it.intervalUnit==="week") return n===1 ? "每周一次" : "每 "+n+" 周";
   return n===1 ? "每月" : "每 "+n+" 个月";
 }
-/* 状态: attention(逾期/待首次) pending(未到期) record(仅记录) done(今天完成) */
+function parseAdvance(v){
+  if(Array.isArray(v)) v = v.join(",");
+  var seen = {}, out = [];
+  String(v||"").split(/[,，、\s]+/).forEach(function(x){
+    if(x==="") return;
+    var n = parseInt(x,10);
+    if(isNaN(n) || n<0 || n>3650 || seen[n]) return;
+    seen[n]=1; out.push(n);
+  });
+  return out.sort(function(a,b){return b-a;});
+}
+function advanceText(it){
+  var a = parseAdvance(it.advanceDays);
+  return a.length ? "提前 "+a.join("/")+" 天提醒" : "到期当天提醒";
+}
+/* 状态: attention(逾期/待首次/到期30天内) pending(未到期) record(仅记录) done(今天完成) */
 function itemStatus(it){
   if(it.mode==="record") return "record";
+  if(it.mode==="expiry"){
+    if(!it.expiryDate) return "attention";
+    return dayDiff(it.expiryDate, todayStr())<=30 ? "attention" : "pending";
+  }
   if(it.lastDone===todayStr() && it.nextDue && it.nextDue>todayStr()) return "done";
   if(!it.nextDue) return "attention";
   if(it.nextDue<=todayStr()) return "attention";
@@ -310,6 +329,16 @@ function statusMeta(it){
     if(!it.lastDone) return '<b>还没记录过</b>';
     var d = dayDiff(t, it.lastDone);
     return '上次：'+fmtDate(it.lastDone)+(d===0?'（今天）':' · '+d+' 天前');
+  }
+  if(it.mode==="expiry"){
+    if(it.archived) return '已办好'+(it.lastDone?' · '+fmtDate(it.lastDone):'');
+    if(!it.expiryDate) return '<b>还没填到期日</b>';
+    var dd = dayDiff(it.expiryDate, t);
+    var rem2 = it.remindOn ? ' · '+advanceText(it)+' '+esc(it.remindTime||"20:00") : '';
+    if(dd<0) return '<b class="over">已过期 '+(-dd)+' 天</b> · '+fmtDate(it.expiryDate)+' 到期'+rem2;
+    if(dd===0) return '<b class="over">今天到期</b> · '+fmtDate(it.expiryDate)+rem2;
+    if(dd<=30) return '<b class="soon">还有 '+dd+' 天到期</b> · '+fmtDate(it.expiryDate)+rem2;
+    return '<b>还有 '+dd+' 天到期</b> · '+fmtDate(it.expiryDate)+rem2;
   }
   if(!it.nextDue) return '<b>待首次记录</b> · '+intervalText(it);
   var diff = dayDiff(it.nextDue, t);
@@ -626,7 +655,7 @@ function renderCal(){
     (it.history||[]).forEach(function(hx){
       if(hx.type==="done" && hx.date.indexOf(calCursor)===0) marks[hx.date] = "m-black";
     });
-    if(it.mode==="cycle" && it.nextDue && it.nextDue.indexOf(calCursor)===0){
+    if((it.mode==="cycle"||it.mode==="expiry") && it.nextDue && it.nextDue.indexOf(calCursor)===0){
       marks[it.nextDue] = it.nextDue<=todayStr() ? "m-orange" : (marks[it.nextDue]||"m-gray");
     }
   });
@@ -646,6 +675,7 @@ function renderCal(){
     });
   });
   var cycleN = recs.filter(function(r){return r.item.mode==="cycle";}).length;
+  var expiryN = recs.filter(function(r){return r.item.mode==="expiry";}).length;
   var daysSet = {}; recs.forEach(function(r){ daysSet[r.hx.date]=1; });
 
   var h = '<div class="topbar"><div class="toggle" style="box-shadow:none;background:#ececef">'
@@ -662,7 +692,8 @@ function renderCal(){
     h += '<div class="stats">'
       + '<div class="stat"><div class="n">'+recs.length+'</div><div class="t">本月记录</div></div>'
       + '<div class="stat"><div class="n">'+cycleN+'</div><div class="t">按周期</div></div>'
-      + '<div class="stat"><div class="n">'+(recs.length-cycleN)+'</div><div class="t">仅记录</div></div>'
+      + '<div class="stat"><div class="n">'+expiryN+'</div><div class="t">到期日</div></div>'
+      + '<div class="stat"><div class="n">'+(recs.length-cycleN-expiryN)+'</div><div class="t">仅记录</div></div>'
       + '<div class="stat"><div class="n">'+Object.keys(daysSet).length+'</div><div class="t">记录天数</div></div></div>';
     if(!recs.length) h += '<div class="empty">本月暂无记录<br>完成维护或记录事项后，会在这里显示</div>';
     else h += recs.sort(function(a,b){return a.hx.date<b.hx.date?1:-1;}).map(function(r){
@@ -678,7 +709,7 @@ function renderCal(){
     h += '<div class="sec" style="font-size:16px;color:#111">'+fmtDate(calSel)+' 星期'+wd
       + (calSel===todayStr()?' <span class="todaytag">今天</span>':'')+'</div>';
     var due = doc.items.filter(function(it){
-      return !it.archived && it.mode==="cycle" && it.nextDue===calSel;
+      return !it.archived && (it.mode==="cycle"||it.mode==="expiry") && it.nextDue===calSel;
     });
     var doneThatDay = [];
     doc.items.forEach(function(it){
@@ -735,7 +766,8 @@ function openEdit(itemId){
   editing = src ? JSON.parse(JSON.stringify(src)) : {
     id:"", name:"", mode:"cycle", intervalNum:3, intervalUnit:"month",
     lastDone:"", nextDue:"", important:false, groupId:"", color:"blue", icon:"check",
-    note:"", remindOn:true, remindTime:"20:00", pushTo:"all", archived:false, history:[]
+    note:"", remindOn:true, remindTime:"20:00", pushTo:"all", archived:false, history:[],
+    expiryDate:"", advanceDays:[30,7,1]
   };
   renderEdit();
 }
@@ -752,9 +784,11 @@ function renderEdit(){
     + (e.id?'':'<button class="tpl" id="edTpl">✦ 模板</button>')+'</div>'
     + '<div class="seg"><button id="edModeCycle" class="'+(e.mode==="cycle"?'on':'')+'">'
     + (e.mode==="cycle"?'✓ ':'')+'按周期</button>'
+    + '<button id="edModeExpiry" class="'+(e.mode==="expiry"?'on':'')+'">'
+    + (e.mode==="expiry"?'✓ ':'')+'到期日</button>'
     + '<button id="edModeRecord" class="'+(e.mode==="record"?'on':'')+'">'
     + (e.mode==="record"?'✓ ':'')+'仅记录</button></div>'
-    + '<div class="hint">'+(e.mode==="cycle"?'完成后从完成日重新计算下次':'记住上次是哪天')+'</div>'
+    + '<div class="hint">'+(e.mode==="cycle"?'完成后从完成日重新计算下次':(e.mode==="expiry"?'证件到期这类，显示还有多少天，可自定义提前几天提醒':'记住上次是哪天'))+'</div>'
     + '<div class="group">';
   if(e.mode==="cycle"){
     h += '<div class="row"><span>多久一次</span><span class="v">每 '
@@ -765,14 +799,22 @@ function renderEdit(){
       + '<option value="month"'+(e.intervalUnit==="month"?' selected':'')+'>个月</option>'
       + '</select></span></div>';
   }
-  h += '<div class="row"><span>'+(e.mode==="cycle"?'上次完成':'上次记录')+'</span>'
-    + '<span class="v"><input type="date" id="edLast" value="'+esc(e.lastDone||"")+'"></span></div>'
-    + '<div class="row"><span>设为重要</span>'
+  if(e.mode==="expiry"){
+    h += '<div class="row"><span>到期日期</span>'
+      + '<span class="v"><input type="date" id="edExpiry" value="'+esc(e.expiryDate||"")+'"></span></div>';
+  } else {
+    h += '<div class="row"><span>'+(e.mode==="cycle"?'上次完成':'上次记录')+'</span>'
+      + '<span class="v"><input type="date" id="edLast" value="'+esc(e.lastDone||"")+'"></span></div>';
+  }
+  h += '<div class="row"><span>设为重要</span>'
     + '<button class="switch black'+(e.important?' on':'')+'" id="edImportant" aria-label="设为重要"></button></div>';
-  if(e.mode==="cycle"){
+  if(e.mode==="cycle" || e.mode==="expiry"){
     h += '<div class="row"><span>微信提醒</span>'
       + '<button class="switch'+(e.remindOn?' on':'')+'" id="edRemind" aria-label="微信提醒"></button></div>'
       + '<div class="row"><span>提醒时间</span><span class="v"><input type="time" id="edTime" value="'+esc(e.remindTime||"20:00")+'"></span></div>'
+      + (e.mode==="expiry"
+          ? '<div class="row"><span>提前提醒（天）</span><input type="text" id="edAdvance" inputmode="numeric" placeholder="如 30,7,1" value="'+esc(parseAdvance(e.advanceDays).join(","))+'"></div>'
+          : '')
       + '<div class="row"><span>推送给</span><span class="v"><select id="edPush">'+pushOptions(e.pushTo||"all")+'</select></span></div>';
   }
   h += '</div>'
@@ -802,6 +844,7 @@ function renderEdit(){
   if(tpl) tpl.onclick = openTemplates;
   $("edModeCycle").onclick = function(){ collectEdit(); editing.mode="cycle"; renderEdit(); };
   $("edModeRecord").onclick = function(){ collectEdit(); editing.mode="record"; renderEdit(); };
+  $("edModeExpiry").onclick = function(){ collectEdit(); editing.mode="expiry"; renderEdit(); };
   $("edImportant").onclick = function(){ collectEdit(); editing.important=!editing.important; renderEdit(); };
   var rm = $("edRemind");
   if(rm) rm.onclick = function(){ collectEdit(); editing.remindOn=!editing.remindOn; renderEdit(); };
@@ -864,6 +907,8 @@ function collectEdit(){
   var num = $("edNum"); if(num) editing.intervalNum = Math.max(1, parseInt(num.value,10)||1);
   var un = $("edUnit"); if(un) editing.intervalUnit = un.value;
   var last = $("edLast"); if(last) editing.lastDone = last.value || "";
+  var exp = $("edExpiry"); if(exp) editing.expiryDate = exp.value || "";
+  var adv = $("edAdvance"); if(adv) editing.advanceDays = parseAdvance(adv.value);
   var time = $("edTime"); if(time) editing.remindTime = time.value || "20:00";
   var push = $("edPush"); if(push) editing.pushTo = push.value;
   var g = $("edGroup"); if(g) editing.groupId = g.value;
@@ -873,8 +918,14 @@ function saveEdit(){
   collectEdit();
   var e = editing;
   if(!e.name){ toast("先填事项名称"); return; }
+  if(e.mode==="expiry" && !e.expiryDate){ toast("先选到期日期"); return; }
   if(e.mode==="cycle"){
     e.nextDue = e.lastDone ? addInterval(e.lastDone, e.intervalNum, e.intervalUnit) : "";
+  } else if(e.mode==="expiry"){
+    e.nextDue = e.expiryDate;
+    e.advanceDays = parseAdvance(e.advanceDays);
+    e.remindedOn = "";
+    if(e.expiryDate > todayStr()) e.archived = false;
   } else {
     e.nextDue = "";
   }
@@ -894,14 +945,15 @@ function openTemplates(){
     {name:"清洁滤网", mode:"cycle", intervalNum:6, intervalUnit:"month", color:"blue", icon:"wind"},
     {name:"给植物浇水", mode:"cycle", intervalNum:1, intervalUnit:"week", color:"green", icon:"leaf"},
     {name:"换床单", mode:"cycle", intervalNum:2, intervalUnit:"week", color:"orange", icon:"bed"},
-    {name:"宠物驱虫", mode:"cycle", intervalNum:1, intervalUnit:"month", color:"purple", icon:"paw"}
+    {name:"宠物驱虫", mode:"cycle", intervalNum:1, intervalUnit:"month", color:"purple", icon:"paw"},
+    {name:"身份证到期", mode:"expiry", expiryDate:"", advanceDays:[90,30,7], color:"orange", icon:"check"}
   ];
   openSheet('<div class="grab"></div><h2>选个模板</h2><div class="sub2">选好可以再改</div>'
     + tpls.map(function(t,i){
         var c = COLORS[t.color];
         return '<button class="card" data-tpl="'+i+'"><div class="tile" style="background:'+c.bg+';color:'+c.fg+'">'
           + iconSVG(t.icon)+'</div><div class="grow"><div class="name">'+t.name+'</div>'
-          + '<div class="meta">'+intervalText(t)+'</div></div></button>';
+          + '<div class="meta">'+(t.mode==="expiry"?'到期日 · '+advanceText(t):intervalText(t))+'</div></div></button>';
       }).join("")
     + '<div class="actions"><button class="btn" id="tplBack">返回</button></div>');
   document.querySelectorAll("[data-tpl]").forEach(function(b){
@@ -949,8 +1001,10 @@ function openDetail(itemId){
       var dones = it.history.filter(function(x){return x.type==="done";})
         .sort(function(a,b2){return a.date<b2.date?-1:1;});
       it.lastDone = dones.length ? dones[dones.length-1].date : "";
-      it.nextDue = (it.mode==="cycle" && it.lastDone)
-        ? addInterval(it.lastDone, it.intervalNum, it.intervalUnit) : "";
+      it.nextDue = it.mode==="expiry" ? (it.expiryDate||"")
+        : ((it.mode==="cycle" && it.lastDone)
+          ? addInterval(it.lastDone, it.intervalNum, it.intervalUnit) : "");
+      if(it.mode==="expiry" && !dones.length) it.archived = false;
       renderAll(); scheduleSave(); openDetail(itemId);
     };
   });
@@ -971,7 +1025,8 @@ function renderComplete(){
     + (it.important?'<span class="badge-imp"><span class="star">★</span>重要</span>':'')+'</h2>'
     + '<div class="sub2">'+(completing.date===todayStr()?'今天':fmtDate(completing.date))
     + ' · '+fmtDate(completing.date)
-    + (next?'　下次：'+fmtFull(next):'')+'</div>'
+    + (next?'　下次：'+fmtFull(next):'')
+    + (it.mode==="expiry"?'　到期日：'+fmtFull(it.expiryDate)+'，办好后自动归档':'')+'</div>'
     + '<div class="group">'
     + '<div class="row"><span>完成日期</span><span class="v"><input type="date" id="cpDate" value="'+completing.date+'"></span></div>'
     + '<div class="row"><span>记录人</span><span class="v"><b>'+esc(nickname)+'</b></span></div>'
@@ -1018,8 +1073,13 @@ function finishComplete(type){
       photo:photoUrl||"", type:type });
     if(type==="done"){
       if(!it.lastDone || date>=it.lastDone) it.lastDone = date;
-      it.nextDue = it.mode==="cycle"
-        ? addInterval(it.lastDone, it.intervalNum, it.intervalUnit) : "";
+      if(it.mode==="expiry"){
+        it.nextDue = it.expiryDate || "";
+        it.archived = true;
+      } else {
+        it.nextDue = it.mode==="cycle"
+          ? addInterval(it.lastDone, it.intervalNum, it.intervalUnit) : "";
+      }
       it.remindedOn = "";
     } else if(type==="postpone"){
       var base = it.nextDue && it.nextDue>todayStr() ? it.nextDue : todayStr();
@@ -1030,7 +1090,7 @@ function finishComplete(type){
       it.remindedOn = "";
     }
     closeSheet(); renderAll(); scheduleSave();
-    toast(type==="done" ? "记好了" : (type==="postpone" ? "已推迟一天" : "已跳过本次"));
+    toast(type==="done" ? (it.mode==="expiry" ? "办好了，已归档" : "记好了") : (type==="postpone" ? "已推迟一天" : "已跳过本次"));
   }
   if(type==="done" && completing.photoData){
     toast("照片上传中…");
