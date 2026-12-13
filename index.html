@@ -33,6 +33,9 @@ h1{font-size:30px;font-weight:800;letter-spacing:.5px}
 .sec span{color:#b0b0b5;font-weight:500}
 .sec.imp{color:#e11d48}.sec.imp .star{color:#f59e0b}
 .card{background:#fff;border-radius:22px;padding:13px 16px;display:flex;align-items:center;gap:14px;margin-bottom:10px;width:100%;text-align:left}
+.swipe-wrap{position:relative;border-radius:22px;margin-bottom:10px;overflow:hidden}
+.swipe-wrap .card{margin-bottom:0;position:relative;z-index:1;transition:transform .22s ease;touch-action:pan-y;will-change:transform}
+.swipe-del{position:absolute;right:0;top:0;bottom:0;width:84px;background:#e11d48;color:#fff;font-size:16px;font-weight:700;display:flex;align-items:center;justify-content:center}
 .card.imp{background:#fff1f2;border:1.5px solid #fecdd3;border-left:5px solid #e11d48}
 .badge-imp{display:inline-flex;align-items:center;gap:2px;background:#e11d48;color:#fff;font-size:11.5px;font-weight:700;margin-left:8px;vertical-align:2px;padding:2.5px 8px;border-radius:999px;white-space:nowrap}
 .badge-imp .star{color:#fde68a;font-size:11px}
@@ -166,7 +169,7 @@ textarea::placeholder{color:#b0b0b5}
 /* ================= 配置 ================= */
 var BACKEND_URL = "https://script.google.com/macros/s/AKfycbwi7tpUkqmXPr69hPDbTAGSqAkFZmhTOcd9vAIG2hgqrthDlv0AycnwogslIHBmR2VdOw/exec";
 if(location.hostname.indexOf("pages.dev") !== -1) BACKEND_URL = "/api";
-var APP_VERSION = "v1.0";
+var APP_VERSION = "v1.1";
 var APP_PASSWORD = "0627";
 var REPO = "1047599596s/shenghuo-weihu";
 
@@ -424,14 +427,16 @@ function cardHTML(it){
   var st = itemStatus(it);
   var done = st==="done";
   var imp = it.important;
-  return '<div class="card'+(imp?' imp':'')+'" data-open="'+it.id+'" role="button">'
+  return '<div class="swipe-wrap" data-swipe="'+it.id+'">'
+    + '<button class="swipe-del" data-swipe-delete="'+it.id+'" aria-label="删除">删除</button>'
+    + '<div class="card'+(imp?' imp':'')+'" data-open="'+it.id+'" role="button">'
     + tileHTML(it)
     + '<div class="grow"><div class="name">'+esc(it.name)
     + (imp ? '<span class="badge-imp"><span class="star">★</span>重要</span>' : '')
     + '</div><div class="meta">'+statusMeta(it)+'</div></div>'
     + '<button class="circle'+(done?' done':'')+'" data-complete="'+it.id+'" aria-label="完成">'
     + (done ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M4 12.5l5 5L20 6.5"/></svg>' : '')
-    + '</button></div>';
+    + '</button></div></div>';
 }
 function visibleItems(){
   var q = searchText.trim().toLowerCase();
@@ -511,15 +516,99 @@ function bindList(){
   var mb = $("membersBtn"); if(mb) mb.onclick = openMembers;
   var sb = $("settingsBtn"); if(sb) sb.onclick = openSettings;
 }
+var SWIPE_W = 84, suppressClickAt = 0, swipeDocBound = false;
+function closeSwipes(except){
+  document.querySelectorAll(".swipe-wrap").forEach(function(w){
+    if(w === except) return;
+    var c = w.querySelector(".card");
+    if(c){ c.style.transform = ""; }
+    delete w.dataset.open;
+  });
+}
+function deleteItem(id){
+  deletedItemIds[id] = 1;
+  doc.items = doc.items.filter(function(x){ return x.id !== id; });
+  renderAll(); scheduleSave(); toast("已删除");
+}
+function bindSwipe(w){
+  var card = w.querySelector(".card");
+  if(!card) return;
+  var sx = 0, sy = 0, base = 0, cur = 0, decided = false, dragging = false, wasOpen = false;
+  card.addEventListener("touchstart", function(e){
+    var t = e.touches[0]; if(!t) return;
+    closeSwipes(w);
+    sx = t.clientX; sy = t.clientY;
+    wasOpen = !!w.dataset.open;
+    base = wasOpen ? -SWIPE_W : 0; cur = base;
+    decided = false; dragging = false;
+  }, { passive:true });
+  card.addEventListener("touchmove", function(e){
+    var t = e.touches[0]; if(!t) return;
+    var dx = t.clientX - sx, dy = t.clientY - sy;
+    if(!decided){
+      if(Math.max(Math.abs(dx), Math.abs(dy)) < 8) return;
+      decided = true;
+      dragging = Math.abs(dx) > Math.abs(dy) * 1.2;
+      if(dragging) card.style.transition = "none";
+    }
+    if(!dragging) return;               /* 竖滑：交给页面滚动 */
+    e.preventDefault();
+    cur = Math.max(-SWIPE_W, Math.min(0, base + dx));
+    card.style.transform = "translateX(" + cur + "px)";
+  }, { passive:false });
+  function end(){
+    card.style.transition = "";
+    if(dragging){
+      suppressClickAt = Date.now();
+      if(cur < -SWIPE_W / 2){
+        card.style.transform = "translateX(-" + SWIPE_W + "px)";
+        w.dataset.open = "1";
+      } else {
+        card.style.transform = "";
+        delete w.dataset.open;
+      }
+    } else if(wasOpen){
+      /* 已划开时点卡片：先收起，不打开详情 */
+      suppressClickAt = Date.now();
+      card.style.transform = "";
+      delete w.dataset.open;
+    }
+    dragging = false; decided = false;
+  }
+  card.addEventListener("touchend", end);
+  card.addEventListener("touchcancel", end);
+}
 function bindCards(){
+  if(!swipeDocBound){
+    swipeDocBound = true;
+    document.addEventListener("touchstart", function(e){
+      if(!e.target.closest(".swipe-wrap")) closeSwipes();
+    }, { passive:true });
+    document.addEventListener("click", function(e){
+      if(!e.target.closest(".swipe-wrap")) closeSwipes();
+    });
+  }
   document.querySelectorAll("[data-open]").forEach(function(c){
     c.onclick = function(e){
+      if(Date.now() - suppressClickAt < 450) return;
       if(e.target.closest("[data-complete]")) return;
+      if(e.target.closest("[data-swipe-delete]")) return;
       openDetail(c.dataset.open);
     };
   });
   document.querySelectorAll("[data-complete]").forEach(function(b){
-    b.onclick = function(e){ e.stopPropagation(); openComplete(b.dataset.complete); };
+    b.onclick = function(e){
+      e.stopPropagation();
+      if(Date.now() - suppressClickAt < 450) return;
+      openComplete(b.dataset.complete);
+    };
+  });
+  document.querySelectorAll(".swipe-wrap").forEach(bindSwipe);
+  document.querySelectorAll("[data-swipe-delete]").forEach(function(b){
+    b.onclick = function(e){
+      e.stopPropagation();
+      deleteItem(b.dataset.swipeDelete);   /* 点删除直接删，不确认（SONG 定） */
+    };
   });
 }
 
@@ -654,7 +743,7 @@ function renderEdit(){
   var e = editing;
   var groupOpts = '<option value="">未分组</option>' + doc.groups.map(function(g){
     return '<option value="'+g.id+'"'+(g.id===e.groupId?' selected':'')+'>'+esc(g.name)+'</option>';
-  }).join("");
+  }).join("") + '<option value="__new__">＋新建分组</option>';
   var h = '<div class="grab"></div>'
     + '<div class="sheetbar"><button class="pill" id="edCancel">取消</button>'
     + '<div class="sheettitle">'+(e.id?'编辑事项':'新增事项')+'</div>'
@@ -722,6 +811,13 @@ function renderEdit(){
   document.querySelectorAll("[data-icon]").forEach(function(b){
     b.onclick = function(){ collectEdit(); editing.icon=b.dataset.icon; renderEdit(); };
   });
+  var gs = $("edGroup");
+  if(gs) gs.onchange = function(){
+    if(gs.value !== "__new__") return;
+    var prevGroup = editing.groupId;
+    collectEdit(); editing.groupId = prevGroup;
+    openNewGroup();
+  };
   var ar = $("edArchive");
   if(ar) ar.onclick = function(){
     var it = itemById(editing.id); if(!it) return;
@@ -732,13 +828,35 @@ function renderEdit(){
   var del = $("edDelete");
   if(del) del.onclick = function(){
     if(del.dataset.arm){
-      deletedItemIds[editing.id] = 1;
-      doc.items = doc.items.filter(function(x){return x.id!==editing.id;});
-      closeSheet(); renderAll(); scheduleSave(); toast("已删除");
+      var delId = editing.id;
+      closeSheet(); deleteItem(delId);
     } else {
       del.dataset.arm = "1"; del.textContent = "再点一次确认删除";
     }
   };
+}
+function openNewGroup(){
+  openSheet('<div class="grab"></div><h2>新建分组</h2><div class="sub2">比如家里、宠物、汽车</div>'
+    + '<div class="field"><input id="ngName" placeholder="分组名称" maxlength="12"></div>'
+    + '<div class="actions"><button class="btn" id="ngCancel">取消</button>'
+    + '<button class="btn black" id="ngOk">建好并选中</button></div>');
+  $("ngCancel").onclick = renderEdit;
+  $("ngOk").onclick = function(){
+    var name = $("ngName").value.trim();
+    if(!name){ toast("先填分组名"); return; }
+    var exist = doc.groups.find(function(g){ return g.name === name; });
+    if(exist){
+      editing.groupId = exist.id;
+    } else {
+      var g = { id:uid("grp"), name:name };
+      doc.groups.push(g);
+      editing.groupId = g.id;
+      scheduleSave();
+    }
+    renderEdit();
+    toast("已选分组「" + name + "」");
+  };
+  setTimeout(function(){ var i = $("ngName"); if(i) i.focus(); }, 60);
 }
 function collectEdit(){
   if(!editing) return;
