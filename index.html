@@ -169,7 +169,7 @@ textarea::placeholder{color:#b0b0b5}
 /* ================= 配置 ================= */
 var BACKEND_URL = "https://script.google.com/macros/s/AKfycbwi7tpUkqmXPr69hPDbTAGSqAkFZmhTOcd9vAIG2hgqrthDlv0AycnwogslIHBmR2VdOw/exec";
 if(location.hostname.indexOf("pages.dev") !== -1) BACKEND_URL = "/api";
-var APP_VERSION = "v1.2";
+var APP_VERSION = "v1.3";
 var APP_PASSWORD = "0627";
 var REPO = "1047599596s/shenghuo-weihu";
 
@@ -423,6 +423,12 @@ function syncFromServer(){
   syncing = true;
   api("load", {}, 15000).then(function(res){
     syncing = false;
+    if(res && !res.ok && res.error === "密码不对"){
+      try{ localStorage.removeItem("weihu-login"); localStorage.removeItem("weihu-authed"); }catch(e){}
+      $("gatePw").value = ""; $("gate").classList.remove("hidden");
+      toast("密码已变更，重新输一下");
+      return;
+    }
     if(res && res.ok && res.doc){
       if(localDirty || pendingDoc()){
         /* 本机有未保存改动：不覆盖，更新版本号后把本机版存上去 */
@@ -525,7 +531,7 @@ function renderList(){
     body += section(names[filter], rest2);
   }
   if(!body) body = '<div class="empty">这里还没有事项<br>点右下角 + 添加一个吧</div>';
-  h += body + '<div class="version">生活维护 '+APP_VERSION+'</div>';
+  h += body;
   $("main").innerHTML = h;
   bindList();
 }
@@ -727,7 +733,6 @@ function renderCal(){
         + '<div class="circle done"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M4 12.5l5 5L20 6.5"/></svg></div></div>';
     }).join("");
   }
-  h += '<div class="version">生活维护 '+APP_VERSION+'</div>';
   $("main").innerHTML = h;
   $("segSchedule").onclick = function(){ calSeg="schedule"; renderCal(); };
   $("segReview").onclick = function(){ calSeg="review"; renderCal(); };
@@ -1194,6 +1199,7 @@ function openSettings(){
     + '<button class="row" id="stArchive"><span>已归档</span><span class="v">'+archived.length+' 个<span class="chev">›</span></span></button>'
     + '<button class="row" id="stTest"><span>测试微信通知</span><span class="v">发一条到全家<span class="chev">›</span></span></button>'
     + '<button class="row" id="stSync"><span>立即同步</span><span class="v"><span class="chev">›</span></span></button>'
+    + '<button class="row" id="stLogout"><span style="color:#e11d48">退出登录</span><span class="v">下次打开要重新输密码<span class="chev">›</span></span></button>'
     + '</div>'
     + '<div class="actions"><button class="btn" id="stClose">关闭</button></div>';
   openSheet(h);
@@ -1202,6 +1208,11 @@ function openSettings(){
   $("stGroups").onclick = openGroups;
   $("stArchive").onclick = openArchive;
   $("stSync").onclick = function(){ closeSheet(); syncFromServer(); toast("同步中…"); };
+  $("stLogout").onclick = function(){
+    try{ localStorage.removeItem("weihu-login"); localStorage.removeItem("weihu-authed"); }catch(e){}
+    closeSheet(); $("gatePw").value = ""; $("gate").classList.remove("hidden");
+    toast("已退出，下次打开重新输密码");
+  };
   $("stTest").onclick = function(){
     toast("发送中…");
     api("notify", { title:"生活维护", content:"这是一条测试通知，微信提醒通道正常。" }, 30000)
@@ -1305,14 +1316,25 @@ $("gateBtn").onclick = function(){
   if(pw !== APP_PASSWORD){ toast("密码不对"); return; }
   if(!nick){ toast("填一下你的昵称"); return; }
   nickname = nick;
-  localStorage.setItem("weihu-nickname", nick);
-  localStorage.setItem("weihu-authed", "1");
+  try{
+    localStorage.setItem("weihu-nickname", nick);
+    localStorage.setItem("weihu-authed", "1");
+    localStorage.setItem("weihu-login", JSON.stringify({ pw:pw, nick:nick }));
+  }catch(e){}
   $("gate").classList.add("hidden");
   startApp();
 };
-if(localStorage.getItem("weihu-authed")==="1" && nickname){
+var savedLogin = null;
+try{ savedLogin = JSON.parse(localStorage.getItem("weihu-login") || "null"); }catch(e){}
+if(savedLogin && savedLogin.pw === APP_PASSWORD && savedLogin.nick){
+  nickname = savedLogin.nick;
+  try{ localStorage.setItem("weihu-nickname", nickname); }catch(e){}
+  startApp();               /* 记住登录：直接进，后台同步时校验密码 */
+} else if(!savedLogin && localStorage.getItem("weihu-authed")==="1" && nickname){
+  try{ localStorage.setItem("weihu-login", JSON.stringify({ pw:APP_PASSWORD, nick:nickname })); }catch(e){}
   startApp();
 } else {
+  try{ localStorage.removeItem("weihu-login"); localStorage.removeItem("weihu-authed"); }catch(e){}
   $("gate").classList.remove("hidden");
   if(nickname) $("gateNick").value = nickname;
 }
